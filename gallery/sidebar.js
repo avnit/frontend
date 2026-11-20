@@ -37,6 +37,7 @@ export default [
         pages: [
           "ha-form",
           "ha-selector",
+          "ha-target-picker-exclusions",
           "ha-select-box",
           "ha-input",
           "ha-textarea",
@@ -79,6 +80,10 @@ export default [
       {
         header: "Feedback and status",
         pages: ["ha-alert", "ha-spinner", "ha-tip", "ha-bar", "ha-gauge"],
+      },
+      {
+        header: "Charts",
+        pages: ["state-history-charts", "statistics-chart"],
       },
       {
         header: "Labels and text",
@@ -126,6 +131,7 @@ export default [
           "gauge-card",
           "plant-card",
           "map-card",
+          "calendar-card",
           "media-control-card",
           "media-player-row",
         ],
@@ -166,6 +172,10 @@ export default [
       {
         header: "Inputs and values",
         pages: ["input-number", "input-text", "number", "timer"],
+      },
+      {
+        header: "Time and schedules",
+        pages: ["calendar"],
       },
       {
         header: "System",

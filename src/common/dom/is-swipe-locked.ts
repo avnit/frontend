@@ -3,8 +3,11 @@ const SWIPE_LOCKED_COMPONENTS = new Set([
   "ha-slider",
   "ha-control-switch",
   "ha-control-circular-slider",
+  "ha-state-control-cover",
   "ha-hs-color-picker",
   "ha-map",
+  // Charts pan and pinch-zoom on touch
+  "ha-chart-base",
   "ha-more-info-control-select-container",
   "ha-filter-chip",
 ]);

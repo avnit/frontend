@@ -72,6 +72,8 @@ export class HaFilterDevices extends LitElement {
 
   private _panel = new FilterPanelController(this, this._content);
 
+  private _relatedRequestId = 0;
+
   public willUpdate(properties: PropertyValues<this>) {
     super.willUpdate(properties);
 
@@ -80,6 +82,15 @@ export class HaFilterDevices extends LitElement {
       !deepEqual(this.value, properties.get("value"))
     ) {
       this._findRelated();
+    }
+  }
+
+  protected updated(properties: PropertyValues<this>) {
+    super.updated(properties);
+
+    // The rows don't change with the value, so render the selection again
+    if (properties.has("value")) {
+      this._listElement?.requestRowsUpdate();
     }
   }
 
@@ -97,6 +108,9 @@ export class HaFilterDevices extends LitElement {
               ? html`<div class="badge">${this.value?.length}</div>
                   <ha-icon-button
                     .path=${mdiFilterVariantRemove}
+                    .label=${this._localize(
+                      "ui.components.subpage-data-table.clear_filter"
+                    )}
                     @click=${this._clearFilter}
                     @keydown=${this._handleClearFilterKeydown}
                   ></ha-icon-button>`
@@ -206,6 +220,7 @@ export class HaFilterDevices extends LitElement {
   );
 
   private async _findRelated() {
+    const requestId = ++this._relatedRequestId;
     const relatedPromises: Promise<RelatedResult>[] = [];
 
     if (!this.value?.length) {
@@ -233,6 +248,12 @@ export class HaFilterDevices extends LitElement {
       }
     }
     const results = await Promise.all(relatedPromises);
+
+    // The value changed while this lookup ran
+    if (requestId !== this._relatedRequestId) {
+      return;
+    }
+
     const items = new Set<string>();
     for (const result of results) {
       if (result[this.type!]) {
@@ -260,7 +281,6 @@ export class HaFilterDevices extends LitElement {
       value: undefined,
       items: undefined,
     });
-    this._listElement?.clearSelection();
   }
 
   static styles = [

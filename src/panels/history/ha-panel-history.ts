@@ -3,6 +3,7 @@ import {
   mdiDotsVertical,
   mdiDownload,
   mdiImagePlus,
+  mdiRestart,
   mdiTuneVariant,
 } from "@mdi/js";
 import { differenceInHours } from "date-fns";
@@ -39,10 +40,12 @@ import {
   DEFAULT_CHART_WIDTH,
   MIN_TIME_BETWEEN_UPDATES,
 } from "../../components/chart/ha-chart-base";
+import "../../components/chart/ha-chart-zoom-slider";
 import "../../components/chart/state-history-charts";
 import type { StateHistoryCharts } from "../../components/chart/state-history-charts";
 import "../../components/date-picker/ha-date-range-nav";
 import "../../components/ha-button";
+import "../../components/ha-card";
 import "../../components/ha-dropdown";
 import type { HaDropdownSelectEvent } from "../../components/ha-dropdown";
 import "../../components/ha-dropdown-item";
@@ -75,7 +78,12 @@ import {
   mergeHistoryResults,
   subscribeHistory,
 } from "../../data/history";
-import { fetchStatistics } from "../../data/recorder";
+import {
+  fetchStatistics,
+  getStatisticMetadata,
+  isExternalStatistic,
+  type StatisticsMetaData,
+} from "../../data/recorder";
 import { resolveEntityIDs } from "../../data/selector";
 import { showAlertDialog } from "../../dialogs/generic/show-dialog-box";
 import { haStyle, haStyleScrollbar } from "../../resources/styles";
@@ -110,6 +118,9 @@ class HaPanelHistory extends LitElement {
   private _storedTargetPickerValue?: HassServiceTarget;
 
   @state() private _isLoading = false;
+
+  // The zoom window shared by all charts, in percent of their x-axis
+  @state() private _zoomRange: [number, number] = [0, 100];
 
   @state() private _filters: SourceFilters = {};
 
@@ -191,6 +202,7 @@ class HaPanelHistory extends LitElement {
       !!this._mungedStateHistory &&
       (this._mungedStateHistory.line.length > 0 ||
         this._mungedStateHistory.timeline.length > 0);
+    const showZoomBar = !loading && hasTargets && hasResults;
     const sourcesLabel = sourceCount
       ? this.hass.localize("ui.panel.history.sources_count", {
           count: entityIds.length,
@@ -238,7 +250,6 @@ class HaPanelHistory extends LitElement {
                     @clear-filter=${this._clearSources}
                   >
                     <ha-sources-picker
-                      .hass=${this.hass}
                       .value=${this._targetPickerValue}
                       .filters=${this._filters}
                       .entitySources=${this._entitySources}
@@ -297,7 +308,11 @@ class HaPanelHistory extends LitElement {
                   @value-changed=${this._dateRangeChanged}
                 ></ha-date-range-nav>
               </div>
-              <div class="results ha-scrollbar">
+              <div
+                class="results ha-scrollbar ${classMap({
+                  "has-zoom-bar": showZoomBar,
+                })}"
+              >
                 ${
                   loading
                     ? html`<div class="progress-wrapper">
@@ -307,23 +322,67 @@ class HaPanelHistory extends LitElement {
                       ? this._renderEmptyState(hasTargets)
                       : html`
                           <state-history-charts
-                            .hass=${this.hass}
                             .historyData=${this._mungedStateHistory}
                             .startTime=${this._startDate}
                             .endTime=${this._endDate}
                             .narrow=${this.narrow}
                             sync-charts
                             inside-labels
+                            @history-charts-zoom=${this._chartsZoomChanged}
                           >
                           </state-history-charts>
                         `
                 }
               </div>
+              ${
+                showZoomBar
+                  ? html`<ha-card class="zoom-bar">
+                      <ha-icon-button
+                        .disabled=${!this._isZoomed()}
+                        .label=${this.hass.localize(
+                          "ui.components.history_charts.zoom_reset"
+                        )}
+                        .path=${mdiRestart}
+                        @click=${this._resetZoom}
+                      ></ha-icon-button>
+                      <ha-chart-zoom-slider
+                        .start=${this._zoomRange[0]}
+                        .end=${this._zoomRange[1]}
+                        @zoom-slider-changed=${this._zoomSliderChanged}
+                        @zoom-slider-reset=${this._resetZoom}
+                      ></ha-chart-zoom-slider>
+                    </ha-card>`
+                  : nothing
+              }
             </div>
           </div>
         </div>
       </ha-top-app-bar-fixed>
     `;
+  }
+
+  private _isZoomed() {
+    const [start, end] = this._zoomRange;
+    return start !== 0 || end !== 100;
+  }
+
+  private _chartsZoomChanged(
+    ev: HASSDomEvent<HASSDomEvents["history-charts-zoom"]>
+  ) {
+    this._zoomRange = [ev.detail.start, ev.detail.end];
+  }
+
+  private _zoomSliderChanged(
+    ev: HASSDomEvent<HASSDomEvents["zoom-slider-changed"]>
+  ) {
+    const { start, end } = ev.detail;
+    this._zoomRange = [start, end];
+    this._stateHistoryCharts?.zoom(start, end);
+  }
+
+  private _resetZoom() {
+    this._zoomRange = [0, 100];
+    this._stateHistoryCharts?.zoom(0, 100);
   }
 
   private _renderEmptyState(hasTargets: boolean) {
@@ -404,9 +463,11 @@ class HaPanelHistory extends LitElement {
     super.firstUpdated(changedProps);
     // The filters label themselves with keys from the config panel.
     this.hass.loadFragmentTranslation("config");
-    fetchEntitySourcesWithCache(this.hass).then((sources) => {
-      this._entitySources = sources;
-    });
+    fetchEntitySourcesWithCache(this.hass.callWS, this.hass.states).then(
+      (sources) => {
+        this._entitySources = sources;
+      }
+    );
     const searchParams = extractSearchParamsObject();
     if (searchParams.back === "1" && history.length > 1) {
       this._showBack = true;
@@ -496,8 +557,11 @@ class HaPanelHistory extends LitElement {
     this._fetchedEntityIds = statisticIds;
     const fetchId = ++this._statsFetchId;
 
+    // The previous statistics would otherwise show under the new selection
+    // until the request is done, and with only external statistics nothing
+    // else shows the loading.
+    this._statisticsHistory = undefined;
     if (statisticIds.length === 0) {
-      this._statisticsHistory = undefined;
       return;
     }
 
@@ -506,18 +570,32 @@ class HaPanelHistory extends LitElement {
     // graph to start at 7AM, need to fetch the statistic from 6AM.
     statsStartDate.setHours(statsStartDate.getHours() - 1);
 
+    const externalIds = statisticIds.filter(isExternalStatistic);
+
     let statistics;
+    let metadata: StatisticsMetaData[];
     try {
-      statistics = await fetchStatistics(
-        this.hass!.callWS,
-        statsStartDate,
-        this._endDate,
-        statisticIds,
-        "hour",
-        undefined,
-        ["mean", "state"]
-      );
+      [statistics, metadata] = await Promise.all([
+        fetchStatistics(
+          this.hass!.callWS,
+          statsStartDate,
+          this._endDate,
+          statisticIds,
+          "hour",
+          undefined,
+          ["mean", "state"]
+        ),
+        // External statistics take name and unit from the metadata. Without
+        // it they are still shown, under their ID.
+        externalIds.length
+          ? getStatisticMetadata(this.hass!.callWS, externalIds).catch(() => [])
+          : Promise.resolve([]),
+      ]);
     } catch (_err) {
+      // External statistics have no state history that would end the loading
+      if (fetchId === this._statsFetchId) {
+        this._statisticsHistory = { line: [], timeline: [] };
+      }
       return;
     }
 
@@ -529,23 +607,29 @@ class HaPanelHistory extends LitElement {
       this.hass!,
       statistics,
       statisticIds,
-      true
+      true,
+      Object.fromEntries(metadata.map((meta) => [meta.statistic_id, meta]))
     );
   }
 
   private async _getHistory() {
-    const entityIds = this._getEntityIds();
-    this._fetchedEntityIds = entityIds;
+    const sourceIds = this._getEntityIds();
+    this._fetchedEntityIds = sourceIds;
+    const entityIds = sourceIds.filter((id) => !isExternalStatistic(id));
 
     if (entityIds.length === 0) {
       // The running subscription would keep pushing the previous entities.
       this._unsubscribeHistory();
       this._stateHistory = undefined;
       this._isLoading = false;
+      // Charts of external statistics stay mounted, so reset their zoom too
+      this._resetZoom();
       return;
     }
 
     this._isLoading = true;
+    // The charts are rebuilt once loaded, so they start unzoomed.
+    this._zoomRange = [0, 100];
 
     if (this._subscribed) {
       this._unsubscribeHistory();
@@ -764,6 +848,9 @@ class HaPanelHistory extends LitElement {
       },
     };
     const formatDate = (number) => new Date(number).toISOString();
+    // Entities without recorded states in the range get their current state
+    // added, which can be after the selected end
+    const end = this._endDate.getTime();
 
     for (const line of this._mungedStateHistory.line) {
       for (const entity of line.data) {
@@ -784,11 +871,17 @@ class HaPanelHistory extends LitElement {
 
         if (entity.statistics) {
           for (const s of entity.statistics) {
+            if (s.last_changed > end) {
+              continue;
+            }
             csv.push([entityId, s.state, formatDate(s.last_changed)]);
           }
         }
 
         for (const s of entity.states) {
+          if (s.last_changed > end) {
+            continue;
+          }
           const lastChanged = formatDate(s.last_changed);
           const data = [entityId, s.state, lastChanged];
 
@@ -808,6 +901,9 @@ class HaPanelHistory extends LitElement {
     for (const timeline of this._mungedStateHistory.timeline) {
       const entityId = timeline.entity_id;
       for (const s of timeline.data) {
+        if (s.last_changed > end) {
+          continue;
+        }
         csv.push([
           entityId,
           csvSafeString(s.state),
@@ -842,16 +938,14 @@ class HaPanelHistory extends LitElement {
         entities,
       },
     ];
-    addEntitiesToLovelaceView(
-      this,
-      this.hass,
-      cards,
-      {
+    addEntitiesToLovelaceView(this, this.hass, {
+      cardConfig: cards,
+      sectionConfig: {
         title: this.hass.localize("panel.history"),
         cards,
       },
-      entities
-    );
+      entities,
+    });
   }
 
   static get styles() {
@@ -902,10 +996,15 @@ class HaPanelHistory extends LitElement {
         }
 
         .content-column {
+          position: relative;
           display: flex;
           flex-direction: column;
           flex: 1;
           min-width: 0;
+          --zoom-bar-bottom: var(--ha-space-10);
+        }
+        :host([narrow]) .content-column {
+          --zoom-bar-bottom: var(--ha-space-2);
         }
 
         .toolbar {
@@ -935,6 +1034,36 @@ class HaPanelHistory extends LitElement {
           min-width: 0;
           overflow: hidden auto;
           padding: var(--ha-space-4);
+        }
+
+        /* Room to scroll the last chart out from under the zoom bar */
+        .results.has-zoom-bar {
+          padding-bottom: calc(
+            56px + var(--zoom-bar-bottom) + var(--ha-space-4)
+          );
+        }
+
+        /* Floats like the energy dashboard's date bar */
+        .zoom-bar {
+          position: absolute;
+          inset-inline: var(--ha-space-4);
+          bottom: var(--zoom-bar-bottom);
+          z-index: 1;
+          max-width: 600px;
+          height: 56px;
+          margin-inline: auto;
+          display: flex;
+          align-items: center;
+          gap: var(--ha-space-2);
+          padding: 0 var(--ha-space-4);
+          --ha-card-box-shadow: var(--ha-box-shadow-l);
+        }
+        :host([narrow]) .zoom-bar {
+          inset-inline: var(--ha-space-2);
+        }
+        .zoom-bar ha-chart-zoom-slider {
+          flex: 1;
+          min-width: 0;
         }
 
         /* Narrow screens: keep the vertical rhythm but give the charts the

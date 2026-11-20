@@ -1,8 +1,8 @@
-import deepClone from "deep-clone-simple";
 import type { PropertyValues } from "lit";
 import { ReactiveElement } from "lit";
 import { customElement, property, state } from "lit/decorators";
 import memoizeOne from "memoize-one";
+import type { ConfigPath } from "../../../common/util/config-path";
 import { consume } from "../../../common/decorators/consume";
 import { storage } from "../../../common/decorators/storage";
 import type { HASSDomEvent } from "../../../common/dom/fire_event";
@@ -33,7 +33,13 @@ import { showCreateBadgeDialog } from "../editor/badge-editor/show-create-badge-
 import { showEditBadgeDialog } from "../editor/badge-editor/show-edit-badge-dialog";
 import { showCreateCardDialog } from "../editor/card-editor/show-create-card-dialog";
 import { showEditCardDialog } from "../editor/card-editor/show-edit-card-dialog";
-import { getCardSectionConfig } from "../editor/config-util";
+import { adoptViewLayout, getCardSectionConfig } from "../editor/config-util";
+import type { ClipboardActionParams } from "../editor/clipboard-actions";
+import {
+  performCopy,
+  performCut,
+  performPaste,
+} from "../editor/clipboard-actions";
 import {
   type DeleteBadgeParams,
   performDeleteBadge,
@@ -42,12 +48,13 @@ import {
   type DeleteCardParams,
   performDeleteCard,
 } from "../editor/delete-card";
-import type { LovelacePath } from "../editor/lovelace-path";
 import {
   appendAtPath,
   getAtPath,
+  getItemKind,
   getParentPath,
   getPathTarget,
+  getViewPath,
   normalizeCardPath,
   setAtPath,
 } from "../editor/lovelace-path";
@@ -59,19 +66,24 @@ import {
   generateLovelaceViewStrategy,
 } from "../strategies/get-strategy";
 import type { Lovelace } from "../types";
+import { PANEL_VIEW_LAYOUT, SIDEBAR_VIEW_LAYOUT } from "./const";
 import { getViewType } from "./get-view-type";
 
 declare global {
   // for fire event
   interface HASSDomEvents {
-    "ll-create-card": { path: LovelacePath; suggested?: string[] };
-    "ll-edit-card": { path: LovelacePath };
+    "ll-create-card": { path: ConfigPath; suggested?: string[] };
+    "ll-edit-card": { path: ConfigPath };
     "ll-delete-card": DeleteCardParams;
-    "ll-duplicate-card": { path: LovelacePath };
-    "ll-copy-card": { path: LovelacePath };
-    "ll-create-badge": { path: LovelacePath };
-    "ll-edit-badge": { path: LovelacePath };
+    "ll-duplicate-card": { path: ConfigPath };
+    "ll-copy-card": { path: ConfigPath };
+    "ll-cut-card": { path: ConfigPath };
+    "ll-paste-card": { path: ConfigPath };
+    "ll-create-badge": { path: ConfigPath };
+    "ll-edit-badge": { path: ConfigPath };
     "ll-delete-badge": DeleteBadgeParams;
+    "ll-copy-badge": { path: ConfigPath };
+    "ll-cut-badge": { path: ConfigPath };
   }
   interface HTMLElementEventMap {
     "ll-create-card": HASSDomEvent<HASSDomEvents["ll-create-card"]>;
@@ -79,9 +91,13 @@ declare global {
     "ll-delete-card": HASSDomEvent<HASSDomEvents["ll-delete-card"]>;
     "ll-duplicate-card": HASSDomEvent<HASSDomEvents["ll-duplicate-card"]>;
     "ll-copy-card": HASSDomEvent<HASSDomEvents["ll-copy-card"]>;
+    "ll-cut-card": HASSDomEvent<HASSDomEvents["ll-cut-card"]>;
+    "ll-paste-card": HASSDomEvent<HASSDomEvents["ll-paste-card"]>;
     "ll-create-badge": HASSDomEvent<HASSDomEvents["ll-create-badge"]>;
     "ll-edit-badge": HASSDomEvent<HASSDomEvents["ll-edit-badge"]>;
     "ll-delete-badge": HASSDomEvent<HASSDomEvents["ll-delete-badge"]>;
+    "ll-copy-badge": HASSDomEvent<HASSDomEvents["ll-copy-badge"]>;
+    "ll-cut-badge": HASSDomEvent<HASSDomEvents["ll-cut-badge"]>;
   }
 }
 
@@ -116,7 +132,7 @@ export class HUIView extends ReactiveElement {
   @consume({ context: childPanelReadyContext })
   private _registerChildPanelReady?: RegisterChildPanelReady;
 
-  private _path = memoizeOne((index: number): LovelacePath => ["views", index]);
+  private _path = memoizeOne((index: number): ConfigPath => ["views", index]);
 
   @storage({
     key: "dashboardCardClipboard",
@@ -125,6 +141,14 @@ export class HUIView extends ReactiveElement {
     storage: "sessionStorage",
   })
   protected _clipboard?: LovelaceCardConfig;
+
+  @storage({
+    key: "dashboardBadgeClipboard",
+    state: false,
+    subscribe: false,
+    storage: "sessionStorage",
+  })
+  protected _badgeClipboard?: LovelaceBadgeConfig;
 
   constructor() {
     super();
@@ -171,7 +195,7 @@ export class HUIView extends ReactiveElement {
       "ll-delete-card",
       (ev: HASSDomEvent<HASSDomEvents["ll-delete-card"]>) => {
         if (!this.lovelace) return;
-        performDeleteCard(this.hass, this.lovelace, {
+        performDeleteCard(this.hass.localize, this.lovelace, {
           ...ev.detail,
           path: normalizeCardPath(ev.detail.path),
         });
@@ -208,14 +232,45 @@ export class HUIView extends ReactiveElement {
     this.addEventListener(
       "ll-copy-card",
       (ev: HASSDomEvent<HASSDomEvents["ll-copy-card"]>) => {
-        if (!this.lovelace) return;
-        const cardConfig = this._getCardConfig(
-          normalizeCardPath(ev.detail.path)
-        );
-        if (!cardConfig) {
+        const params = this._getCardClipboardParams(ev.detail.path);
+        if (params) {
+          performCopy(this.hass.localize, this.lovelace, params);
+        }
+      }
+    );
+    this.addEventListener(
+      "ll-cut-card",
+      (ev: HASSDomEvent<HASSDomEvents["ll-cut-card"]>) => {
+        const params = this._getCardClipboardParams(ev.detail.path);
+        if (params) {
+          performCut(this.hass.localize, this.lovelace, params);
+        }
+      }
+    );
+    this.addEventListener(
+      "ll-paste-card",
+      (ev: HASSDomEvent<HASSDomEvents["ll-paste-card"]>) => {
+        const config = this._clipboard;
+        const path = normalizeCardPath(ev.detail.path);
+        const target =
+          getPathTarget(path) === "item" && getItemKind(path) === "card"
+            ? this._getCardConfig(path)
+            : undefined;
+        if (!config || !target) {
           return;
         }
-        this._clipboard = deepClone(cardConfig);
+        const viewType = getViewType(
+          getAtPath<LovelaceViewConfig>(this.lovelace.config, getViewPath(path))
+        );
+        performPaste(this.hass.localize, this.lovelace, {
+          type: "card",
+          path,
+          config:
+            viewType === SIDEBAR_VIEW_LAYOUT
+              ? adoptViewLayout(config, target)
+              : config,
+          replace: viewType === PANEL_VIEW_LAYOUT,
+        });
       }
     );
     this.addEventListener(
@@ -257,12 +312,63 @@ export class HUIView extends ReactiveElement {
       "ll-delete-badge",
       (ev: HASSDomEvent<HASSDomEvents["ll-delete-badge"]>) => {
         if (!this.lovelace) return;
-        performDeleteBadge(this.hass, this.lovelace, ev.detail);
+        performDeleteBadge(this.hass.localize, this.lovelace, ev.detail);
+      }
+    );
+    this.addEventListener(
+      "ll-copy-badge",
+      (ev: HASSDomEvent<HASSDomEvents["ll-copy-badge"]>) => {
+        const params = this._getBadgeClipboardParams(ev.detail.path);
+        if (params) {
+          performCopy(this.hass.localize, this.lovelace, params);
+        }
+      }
+    );
+    this.addEventListener(
+      "ll-cut-badge",
+      (ev: HASSDomEvent<HASSDomEvents["ll-cut-badge"]>) => {
+        const params = this._getBadgeClipboardParams(ev.detail.path);
+        if (params) {
+          performCut(this.hass.localize, this.lovelace, params);
+        }
       }
     );
   }
 
-  private _getCardConfig(path: LovelacePath): LovelaceCardConfig | undefined {
+  private _getCardClipboardParams(
+    path: ConfigPath
+  ): ClipboardActionParams<"card"> | undefined {
+    if (!this.lovelace) return undefined;
+    const cardPath = normalizeCardPath(path);
+    const config = this._getCardConfig(cardPath);
+    if (!config) return undefined;
+    return {
+      type: "card",
+      path: cardPath,
+      config,
+      setClipboard: (clipboard) => {
+        this._clipboard = clipboard;
+      },
+    };
+  }
+
+  private _getBadgeClipboardParams(
+    path: ConfigPath
+  ): ClipboardActionParams<"badge"> | undefined {
+    if (!this.lovelace) return undefined;
+    const config = getAtPath<LovelaceBadgeConfig>(this.lovelace.config, path);
+    if (!config) return undefined;
+    return {
+      type: "badge",
+      path,
+      config,
+      setClipboard: (clipboard) => {
+        this._badgeClipboard = clipboard;
+      },
+    };
+  }
+
+  private _getCardConfig(path: ConfigPath): LovelaceCardConfig | undefined {
     if (isStrategyView(this.lovelace.config.views[this.index])) {
       return undefined;
     }

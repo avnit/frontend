@@ -11,7 +11,10 @@ import {
   mdiTransmissionTower,
   mdiWater,
 } from "@mdi/js";
-import type { HassEntities, HassEntity } from "home-assistant-js-websocket";
+import type {
+  HassEntityStates,
+  HassEntityState,
+} from "home-assistant-js-websocket";
 import { css, html, LitElement, nothing, svg } from "lit";
 import { customElement, state } from "lit/decorators";
 import { classMap } from "lit/directives/class-map";
@@ -114,9 +117,9 @@ class HuiEnergyDistrubutionCard extends LitElement implements LovelaceCard {
 
   @state()
   @consume({ context: statesContext, subscribe: true })
-  @transform<HassEntities, Record<string, HassEntity | undefined>>({
+  @transform<HassEntityStates, Record<string, HassEntityState | undefined>>({
     transformer: function (this: HuiEnergyDistrubutionCard, states) {
-      const next: Record<string, HassEntity | undefined> = {};
+      const next: Record<string, HassEntityState | undefined> = {};
       const data = this._data;
       if (data?.co2SignalEntity) {
         next[data.co2SignalEntity] = states?.[data.co2SignalEntity];
@@ -135,11 +138,11 @@ class HuiEnergyDistrubutionCard extends LitElement implements LovelaceCard {
     },
     watch: ["_data"],
   })
-  private _entityStates?: Record<string, HassEntity | undefined>;
+  private _entityStates?: Record<string, HassEntityState | undefined>;
 
   @state()
   @consume({ context: statesContext, subscribe: true })
-  @transform<HassEntities, Record<string, string | undefined>>({
+  @transform<HassEntityStates, Record<string, string | undefined>>({
     transformer: function (this: HuiEnergyDistrubutionCard, states) {
       const next: Record<string, string | undefined> = {};
       if (this._data) {
@@ -822,7 +825,7 @@ class HuiEnergyDistrubutionCard extends LitElement implements LovelaceCard {
                     id="return"
                     class="return"
                     d="M${hasBattery ? 45 : 47},0 v15 c0,${
-                      hasBattery ? "35 -10,30 -30,30" : "40 -10,35 -30,35"
+                      hasBattery ? "30 -10,30 -30,30" : "35 -10,35 -30,35"
                     } h-20"
                     vector-effect="non-scaling-stroke"
                   ></path> `
@@ -834,7 +837,7 @@ class HuiEnergyDistrubutionCard extends LitElement implements LovelaceCard {
                     id="solar"
                     class="solar"
                     d="M${hasBattery ? 55 : 53},0 v15 c0,${
-                      hasBattery ? "35 10,30 30,30" : "40 10,35 30,35"
+                      hasBattery ? "30 10,30 30,30" : "35 10,35 30,35"
                     } h20"
                     vector-effect="non-scaling-stroke"
                   ></path>`
@@ -845,7 +848,7 @@ class HuiEnergyDistrubutionCard extends LitElement implements LovelaceCard {
                     ? svg`<path
                     id="battery-house"
                     class="battery-house"
-                    d="M55,100 v-15 c0,-35 10,-30 30,-30 h20"
+                    d="M55,100 v-15 c0,-30 10,-30 30,-30 h20"
                     vector-effect="non-scaling-stroke"
                   ></path>
                   ${
@@ -856,7 +859,7 @@ class HuiEnergyDistrubutionCard extends LitElement implements LovelaceCard {
                             "battery-from-grid": hasFlow(batteryFromGrid),
                             "battery-to-grid": hasFlow(batteryToGrid),
                           })}
-                          d="M45,100 v-15 c0,-35 -10,-30 -30,-30 h-20"
+                          d="M45,100 v-15 c0,-30 -10,-30 -30,-30 h-20"
                           vector-effect="non-scaling-stroke"
                         ></path>`
                       : nothing
